@@ -1,8 +1,8 @@
 # Minimum Vertex Cover: Fast Exact Graph Kernel
 
-[![make.fun](https://make.fun/badge/u-bryanphan-minimum-vertex-cover-fast-exact-graph-b785c0fd.svg)](https://make.fun/c/u-bryanphan-minimum-vertex-cover-fast-exact-graph-b785c0fd)
-[![Rank](https://make.fun/badge/u-bryanphan-minimum-vertex-cover-fast-exact-graph-b785c0fd/indra260/minimum-vertex-cover-1214/rank.svg)](https://make.fun/c/u-bryanphan-minimum-vertex-cover-fast-exact-graph-b785c0fd)
-[![Reward](https://make.fun/badge/u-bryanphan-minimum-vertex-cover-fast-exact-graph-b785c0fd/indra260/minimum-vertex-cover-1214/reward.svg)](https://make.fun/c/u-bryanphan-minimum-vertex-cover-fast-exact-graph-b785c0fd)
+[![make.fun](https://make.fun/badge/u-bryanphan-minimum-vertex-cover-fast-exact-graph-b785c0fd.svg)](https://make.fun/bounty/u-bryanphan-minimum-vertex-cover-fast-exact-graph-b785c0fd)
+[![Rank](https://make.fun/badge/u-bryanphan-minimum-vertex-cover-fast-exact-graph-b785c0fd/indra260/minimum-vertex-cover-1214/rank.svg)](https://make.fun/bounty/u-bryanphan-minimum-vertex-cover-fast-exact-graph-b785c0fd)
+[![Reward](https://make.fun/badge/u-bryanphan-minimum-vertex-cover-fast-exact-graph-b785c0fd/indra260/minimum-vertex-cover-1214/reward.svg)](https://make.fun/bounty/u-bryanphan-minimum-vertex-cover-fast-exact-graph-b785c0fd)
 
 Bounty: https://make.fun/bounty/u-bryanphan-minimum-vertex-cover-fast-exact-graph-b785c0fd
 
@@ -28,7 +28,9 @@ How it stays exact and fast:
   graph — pruned by a greedy colouring bound and seeded by a greedy
   independent set on sparse cores. Sparse cores with a wide degree
   spread are relabelled by ascending degree first, which tightens the
-  colouring bound substantially.
+  colouring bound substantially. The colouring packs each vertex and
+  its colour into a single integer, halving the list appends in the
+  hottest loop.
 - Complete graphs and single cycles are answered in closed form, and
   duplicate edge lines collapse into the adjacency bitmasks.
 

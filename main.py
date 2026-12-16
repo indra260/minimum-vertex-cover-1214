@@ -1,10 +1,10 @@
 """Exact minimum vertex cover sizes for a batch of small undirected graphs.
 
-Reads the single batch file in /input and writes one integer per graph to
-the matching file in /output.  Each graph has at most 40 vertices, edges
-may be listed more than once, and the score is CPU time, so the solver is
-built around cheap exact reductions first and a bitmask branch and bound
-only for the hard core that remains:
+Reads the single batch file handed over in /input (or the directory named
+by MAKEFUN_INPUT_DIR) and writes one integer per graph to the matching
+file in /output.  Each graph has at most 40 vertices, edges may be listed
+more than once, and the score is CPU time, so cheap exact reductions run
+first and a bitmask branch and bound only sees the hard core that remains:
 
 * isolated vertices never belong to a cover, and for a leaf some optimum
   cover contains its neighbour, so leaves are stripped with a queue
@@ -17,7 +17,9 @@ only for the hard core that remains:
   graph (a minimum cover is the complement of a maximum independent
   set), pruned by a greedy colouring bound over bitmasks.  Sparse cores
   with a wide degree spread are relabelled by ascending degree first,
-  which makes that colouring markedly tighter.
+  which makes that colouring markedly tighter.  The colouring packs each
+  vertex and its colour into one integer, so the hot loop appends once
+  per vertex instead of twice.
 
 Standard library only, deterministic, no network.
 """
@@ -25,68 +27,69 @@ Standard library only, deterministic, no network.
 import os
 import sys
 
-sys.setrecursionlimit(10000)
-
 BIT = [1 << i for i in range(64)]
 
 
-def max_independent_set_size(n, adj, seed_greedy=True):
+def max_independent_set_size(n, adj, degs, seed_greedy=True):
     """Branch and bound (colouring bound) on the complement graph."""
     full = (1 << n) - 1
-    comp = [full & ~adj[v] & ~(1 << v) for v in range(n)]
+    comp = [full & ~adj[v] & ~BIT[v] for v in range(n)]
+    # closed[v] also clears v itself, so the colouring loop needs one
+    # mask operation per vertex instead of an or plus a mask.
+    closed = [comp[v] | BIT[v] for v in range(n)]
 
     # A greedy independent set (fewest neighbours first) seeds the bound.
     # It pays off on sparse cores, where the optimum independent set is
     # large; on dense cores the colouring bound is already tight and the
     # seed is skipped.
-    best = [0]
+    best = 0
     if seed_greedy:
         cand = full
-        for v in sorted(range(n), key=lambda v: adj[v].bit_count()):
+        for v in sorted(range(n), key=degs.__getitem__):
             if cand >> v & 1:
-                best[0] += 1
-                cand &= ~(adj[v] | (1 << v))
+                best += 1
+                cand &= ~(adj[v] | BIT[v])
 
-    def colour_sort(p):
+    def colour_sort(p, closed=closed):
         # Greedy colouring of the complement; colours are non-decreasing
-        # along the returned vertex order, so colour[i] bounds how much
-        # any clique inside the first i+1 vertices can still grow.
+        # along the returned order, so the colour packed with a vertex
+        # bounds how much any clique inside the prefix ending there can
+        # still grow.  Each entry packs colour << 6 | vertex.
         verts = []
-        colours = []
+        append = verts.append
         colour = 0
         while p:
             colour += 1
+            base = colour << 6
             avail = p
             while avail:
                 lsb = avail & -avail
                 v = lsb.bit_length() - 1
-                verts.append(v)
-                colours.append(colour)
-                p &= ~lsb
-                avail &= ~lsb
-                avail &= ~comp[v]
-        return verts, colours
+                append(base | v)
+                p ^= lsb
+                avail &= ~closed[v]
+        return verts
 
-    def expand(size, p):
-        verts, colours = colour_sort(p)
-        for i in range(len(verts) - 1, -1, -1):
-            if size + colours[i] <= best[0]:
+    def expand(size, p, comp=comp, BIT=BIT):
+        nonlocal best
+        for code in reversed(colour_sort(p)):
+            if size + (code >> 6) <= best:
                 return
-            v = verts[i]
+            v = code & 63
             new_p = p & comp[v]
             if new_p:
                 expand(size + 1, new_p)
-            elif size + 1 > best[0]:
-                best[0] = size + 1
-            p &= ~(1 << v)
+            elif size + 1 > best:
+                best = size + 1
+            p &= ~BIT[v]
 
     expand(0, full)
-    return best[0]
+    return best
 
 
 def relabel(adj, verts):
     """Adjacency masks of the subgraph on verts, in the given order."""
-    pos = {}
+    pos = [-1] * len(adj)
     for i, v in enumerate(verts):
         pos[v] = i
     sub = []
@@ -97,8 +100,8 @@ def relabel(adj, verts):
             lsb = m & -m
             u = lsb.bit_length() - 1
             m ^= lsb
-            j = pos.get(u)
-            if j is not None:
+            j = pos[u]
+            if j >= 0:
                 nm |= BIT[j]
         sub.append(nm)
     return sub
@@ -113,7 +116,8 @@ def bipartite_cover_size(n, adj, degs):
     """
     colour = [-1] * n
     left = []
-    starts = [degs.index(max(degs))] + list(range(n))
+    starts = [degs.index(max(degs))]
+    starts += range(n)
     for s in starts:
         if colour[s] >= 0:
             continue
@@ -178,17 +182,10 @@ def bipartite_cover_size(n, adj, degs):
     return res
 
 
-def solve_core(n, adj, degs, deg_sum, deg_min, deg_max):
-    """Exact cover size of a core whose minimum degree is at least 2."""
-    if n <= 2:
-        return 1 if n == 2 and adj[0] else 0
-    if deg_sum == n * (n - 1):
-        return n - 1  # complete graph
-
-    # Component split: expand the component of vertex 0 by bitmask BFS.
-    full = (1 << n) - 1
-    comp = BIT[0] | adj[0]
-    frontier = adj[0]
+def component_of(adj, seed, allowed):
+    """Bitmask of the connected component of seed inside allowed."""
+    comp = seed
+    frontier = seed
     while frontier:
         nxt = 0
         f = frontier
@@ -197,38 +194,42 @@ def solve_core(n, adj, degs, deg_sum, deg_min, deg_max):
             v = lsb.bit_length() - 1
             f ^= lsb
             nxt |= adj[v]
-        frontier = nxt & ~comp
+        frontier = nxt & allowed & ~comp
         comp |= frontier
-    if comp != full:
+    return comp
+
+
+def solve_core(n, adj, degs, deg_sum, deg_min, deg_max):
+    """Exact cover size of a core whose minimum degree is at least 2."""
+    if n <= 2:
+        return 1 if n == 2 and adj[0] else 0
+    if deg_sum == n * (n - 1):
+        return n - 1  # complete graph
+
+    # Component split: expand the component of vertex 0 by bitmask BFS
+    # and keep it, instead of expanding it again with the rest.
+    full = (1 << n) - 1
+    first = component_of(adj, BIT[0], full)
+    if first != full:
         total = 0
         rest = full
+        comp = first
         while rest:
-            seed = rest & -rest
-            c = seed
-            fr = seed
-            while fr:
-                nxt = 0
-                f = fr
-                while f:
-                    lsb = f & -f
-                    v = lsb.bit_length() - 1
-                    f ^= lsb
-                    nxt |= adj[v]
-                fr = nxt & rest & ~c
-                c |= fr
-            rest &= ~c
+            rest &= ~comp
             vs = []
-            cc = c
+            cc = comp
             while cc:
                 lsb = cc & -cc
                 vs.append(lsb.bit_length() - 1)
                 cc ^= lsb
-            if len(vs) == 1:
-                continue
-            vs.sort(key=lambda v: degs[v])
-            sub = relabel(adj, vs)
-            sd = [x.bit_count() for x in sub]
-            total += solve_core(len(vs), sub, sd, sum(sd), min(sd), max(sd))
+            if len(vs) > 1:
+                vs.sort(key=degs.__getitem__)
+                sub = relabel(adj, vs)
+                sd = list(map(int.bit_count, sub))
+                total += solve_core(len(vs), sub, sd, sum(sd),
+                                    min(sd), max(sd))
+            if rest:
+                comp = component_of(adj, rest & -rest, rest)
         return total
 
     if deg_sum == 2 * n:
@@ -242,32 +243,35 @@ def solve_core(n, adj, degs, deg_sum, deg_min, deg_max):
     if avg_deg < 10 and deg_max - deg_min >= 3 and n > 20:
         # Ascending-degree labels tighten the colouring bound a lot on
         # sparse cores whose degrees are spread out.
-        order = sorted(range(n), key=lambda v: degs[v])
-        return n - max_independent_set_size(n, relabel(adj, order))
-    return n - max_independent_set_size(n, adj, seed_greedy=avg_deg <= 9)
+        order = sorted(range(n), key=degs.__getitem__)
+        sub = relabel(adj, order)
+        return n - max_independent_set_size(
+            n, sub, list(map(int.bit_count, sub)))
+    return n - max_independent_set_size(n, adj, degs,
+                                        seed_greedy=avg_deg <= 9)
 
 
 def solve(n, adj):
     """Exact minimum vertex cover size of one graph given by masks."""
     if n == 0:
         return 0
-    degs = [a.bit_count() for a in adj]
+    degs = list(map(int.bit_count, adj))
     deg_sum = sum(degs)
     if deg_sum == 0:
         return 0
     if deg_sum == n * (n - 1):
         return n - 1
-    deg_min = min(degs)
-    if deg_min > 1:
-        return solve_core(n, adj, degs, deg_sum, deg_min, max(degs))
+    if min(degs) > 1:
+        return solve_core(n, adj, degs, deg_sum, min(degs), max(degs))
 
     # Leaf stripping: a leaf's neighbour can always be taken into some
-    # optimum cover, and isolated vertices can always be dropped.
+    # optimum cover, and isolated vertices can always be dropped.  A
+    # vertex is queued when its degree falls to one and again at zero;
+    # stale queue entries are filtered by the alive/degree checks.
     alive = (1 << n) - 1
     count = 0
     deg = list(degs)
     stack = [v for v in range(n) if deg[v] <= 1]
-    queued = [deg[v] <= 1 for v in range(n)]
     while stack:
         v = stack.pop()
         if not (alive >> v & 1):
@@ -288,8 +292,7 @@ def solve(n, adj):
             w = lsb.bit_length() - 1
             nbrs ^= lsb
             deg[w] -= 1
-            if deg[w] <= 1 and not queued[w]:
-                queued[w] = True
+            if deg[w] <= 1:
                 stack.append(w)
     if not alive:
         return count
@@ -299,20 +302,22 @@ def solve(n, adj):
         lsb = a & -a
         vs.append(lsb.bit_length() - 1)
         a ^= lsb
-    vs.sort(key=lambda v: deg[v])
+    vs.sort(key=deg.__getitem__)
     sub = relabel(adj, vs)
-    sd = [x.bit_count() for x in sub]
+    sd = list(map(int.bit_count, sub))
     return count + solve_core(len(vs), sub, sd, sum(sd), min(sd), max(sd))
 
 
 def main():
+    in_dir = os.environ.get("MAKEFUN_INPUT_DIR") or "/input"
+    out_dir = os.environ.get("MAKEFUN_OUTPUT_DIR") or "/output"
     try:
-        names = os.listdir("/input")
+        names = os.listdir(in_dir)
     except OSError:
         names = []
     if names:
-        in_path = "/input/" + names[0]
-        out_path = "/output/" + names[0].rsplit(".", 1)[0] + ".out"
+        in_path = in_dir + "/" + names[0]
+        out_path = out_dir + "/" + names[0].rsplit(".", 1)[0] + ".out"
     elif len(sys.argv) > 2:
         in_path, out_path = sys.argv[1], sys.argv[2]
     else:
@@ -321,19 +326,18 @@ def main():
     with open(in_path, "rb") as fh:
         data = list(map(int, fh.read().split()))
     answers = []
+    append = answers.append
     i = 1
     for _ in range(data[0]):
         n, m = data[i], data[i + 1]
         i += 2
         adj = [0] * n
         end = i + 2 * m
-        while i < end:
-            u = data[i]
-            v = data[i + 1]
-            i += 2
+        for u, v in zip(data[i:end:2], data[i + 1:end:2]):
             adj[u] |= BIT[v]
             adj[v] |= BIT[u]
-        answers.append(solve(n, adj))
+        i = end
+        append(solve(n, adj))
 
     with open(out_path, "w") as fh:
         fh.write("\n".join(map(str, answers)) + "\n")
